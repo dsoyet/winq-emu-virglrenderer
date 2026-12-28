@@ -215,16 +215,8 @@ server_retire_fence_cb(uint32_t ctx_id, uint32_t ring_idx, uint64_t fence_id)
    mtx_unlock(&state->workers_mutex);
 }
 
-static void
-server_cb_debug_logger(UNUSED enum virgl_log_level_flags log_level,
-                       const char *message,
-                       UNUSED void *user_data)
-{
-   (void)message;
-}
-
 static const struct vkr_renderer_callbacks server_vkr_cbs = {
-   .debug_logger = server_cb_debug_logger,
+   /* This worker shares the caller's process-wide logging handler. */
    .retire_fence = server_retire_fence_cb,
 };
 
