@@ -330,11 +330,16 @@ vkr_context_create_resource_from_device_memory(struct vkr_context *ctx,
    struct vkr_device_memory *mem = likely(mem_entry) ? mem_entry->data : NULL;
    mtx_unlock(&ctx->object_mutex);
    if (!mem || mem->base.type != VK_OBJECT_TYPE_DEVICE_MEMORY) {
+      vkr_log("ctx %u res %u: blob %" PRIu64 " does not name device memory",
+              ctx->ctx_id, res_id, blob_id);
       return false;
    }
 
    struct virgl_context_blob blob;
    if (!vkr_device_memory_export_blob(mem, blob_size, blob_flags, &blob)) {
+      vkr_log("ctx %u res %u: blob %" PRIu64 " export failed, size %" PRIu64
+              " flags %#x memory type %u", ctx->ctx_id, res_id, blob_id, blob_size,
+              blob_flags, mem->memory_type_index);
       return false;
    }
 
