@@ -1067,7 +1067,6 @@ vkr_dispatch_vkGetPhysicalDeviceImageFormatProperties2(
       } else {
          ext_info_ptr = NULL;
       }
-      (void)strip_chain;
    }
 #endif
 
@@ -1084,9 +1083,19 @@ vkr_dispatch_vkGetPhysicalDeviceImageFormatProperties2(
          VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES);
       if (ext_props) {
          VkExternalMemoryProperties *emp = &ext_props->externalMemoryProperties;
-         /* Force non-exportable for dma-buf on Windows; see the rationale
-          * in vkr_dispatch_vkGetPhysicalDeviceExternalBufferProperties. */
-         emp->externalMemoryFeatures &= ~VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT;
+         /* Venera falls back to a plain image when export is masked. Its
+          * memory requirements can include heaps that cannot back an NT
+          * handle. Preserve the real linear-image capability for scanout. */
+         const VkFormat format = args->pImageFormatInfo->format;
+         const bool scanout = strip_chain && args->ret == VK_SUCCESS &&
+            shim_info.type == VK_IMAGE_TYPE_2D &&
+            (shim_info.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
+            (format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_R8G8B8A8_UNORM ||
+             format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_R8G8B8A8_SRGB) &&
+            (emp->compatibleHandleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT) &&
+            (getenv("WINQ_BLOB_VK") || getenv("WINQ_BLOB_GL"));
+         if (!scanout)
+            emp->externalMemoryFeatures &= ~VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT;
          emp->exportFromImportedHandleTypes = 0;
          if (emp->compatibleHandleTypes &
              VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT) {

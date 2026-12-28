@@ -356,9 +356,20 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
          if (bits) {
             uint32_t actual = __builtin_ctz(bits);
             const VkMemoryType *types = physical_dev->memory_properties.memoryTypes;
+            VkMemoryPropertyFlags required = types[mem_type_index].propertyFlags;
+            /* Venera's LinearImage importer chooses a preferred heap from
+             * image requirements without querying the handle. Use the
+             * exporter's type, preserving every CPU access requirement. */
+            const VkMemoryPropertyFlags host =
+               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+            if (physical_dev->dma_buf_shim_active && !(bits & (bits - 1)) &&
+                actual < physical_dev->memory_properties.memoryTypeCount &&
+                required == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT &&
+                (types[actual].propertyFlags & ~VK_MEMORY_PROPERTY_HOST_CACHED_BIT) == host &&
+                (getenv("WINQ_BLOB_VK") || getenv("WINQ_BLOB_GL")))
+               required = 0;
             if (actual >= physical_dev->memory_properties.memoryTypeCount ||
-                (types[actual].propertyFlags & types[mem_type_index].propertyFlags) !=
-                   types[mem_type_index].propertyFlags) {
+                (types[actual].propertyFlags & required) != required) {
                CloseHandle(local_import_win32_info.handle);
                vkr_log("ctx %u: res %u type %u incompatible with requested %u\n",
                        ctx->ctx_id, res_info->resourceId, actual, mem_type_index);
