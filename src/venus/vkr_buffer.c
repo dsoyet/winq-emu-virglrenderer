@@ -202,7 +202,18 @@ vkr_dispatch_vkGetDeviceBufferMemoryRequirements(
    struct vn_device_proc_table *vk = &dev->proc_table;
 
    vn_replace_vkGetDeviceBufferMemoryRequirements_args_handle(args);
-   vk->GetDeviceBufferMemoryRequirements(args->device, args->pInfo,
+   const VkDeviceBufferMemoryRequirements *query = args->pInfo;
+#ifdef _WIN32
+   /* Match vkCreateBuffer. A non-external query can advertise a BAR
+    * memory type that the external buffer cannot be bound to. */
+   VkDeviceBufferMemoryRequirements info = *args->pInfo;
+   VkBufferCreateInfo create_info;
+   VkExternalMemoryBufferCreateInfo external_info;
+   vkr_buffer_prepare_external_create_info(dev, &info.pCreateInfo,
+                                           &create_info, &external_info);
+   query = &info;
+#endif
+   vk->GetDeviceBufferMemoryRequirements(args->device, query,
                                          args->pMemoryRequirements);
 }
 
