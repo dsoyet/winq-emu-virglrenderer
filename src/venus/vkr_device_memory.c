@@ -343,6 +343,8 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
 #endif
                                               &import_info)) {
          args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
+         vkr_log("ctx %u: external memory import for res %u unavailable\n",
+                 ctx->ctx_id, res_info->resourceId);
          return;
       }
 
@@ -358,6 +360,8 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
                 (types[actual].propertyFlags & types[mem_type_index].propertyFlags) !=
                    types[mem_type_index].propertyFlags) {
                CloseHandle(local_import_win32_info.handle);
+               vkr_log("ctx %u: res %u type %u incompatible with requested %u\n",
+                       ctx->ctx_id, res_info->resourceId, actual, mem_type_index);
                args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
                return;
             }
@@ -520,6 +524,10 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
 #endif
 
    if (!mem) {
+      vkr_log("ctx %u: vkAllocateMemory failed (%d), size %" PRIu64
+              " type %u import %u export %#x\n", ctx->ctx_id, args->ret,
+              alloc_info->allocationSize, mem_type_index,
+              res_info ? res_info->resourceId : 0, export_info ? export_info->handleTypes : 0);
       if (local_import_info.fd >= 0)
          os_close_fd(local_import_info.fd);
       if (gbm_bo)
