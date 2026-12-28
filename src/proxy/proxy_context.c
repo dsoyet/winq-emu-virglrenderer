@@ -549,6 +549,17 @@ proxy_context_destroy(struct virgl_context *base)
 {
    struct proxy_context *ctx = (struct proxy_context *)base;
 
+   /* Let the Win32 worker consume pending requests and finish callbacks
+    * before closing its borrowed event or releasing shared timelines.
+    * DESTROY on the independent control socket could overtake SUBMIT. */
+#ifdef _WIN32
+   if (shutdown((SOCKET)ctx->socket.fd, SD_SEND) == 0) {
+      char byte;
+      if (recv((SOCKET)ctx->socket.fd, &byte, sizeof(byte), 0) != 0)
+         proxy_log("unexpected reply while draining ctx %d", ctx->base.ctx_id);
+   }
+#endif
+
    /* ask the server process to terminate the context process */
    if (!proxy_client_destroy_context(ctx->client, ctx->base.ctx_id))
       proxy_log("failed to destroy ctx %d", ctx->base.ctx_id);
@@ -561,8 +572,13 @@ proxy_context_destroy(struct virgl_context *base)
       }
 
       os_close_fd(ctx->sync_thread.fence_eventfd);
+      ctx->sync_thread.fence_eventfd = -1;
    }
 
+#ifdef _WIN32
+   if (ctx->timeline_seqnos && ctx->timeline_busy_mask)
+      proxy_context_retire_fences_internal(ctx);
+#endif
    if (ctx->shmem.ptr)
       munmap(ctx->shmem.ptr, ctx->shmem.size);
    if (ctx->shmem.fd >= 0)
