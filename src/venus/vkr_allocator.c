@@ -137,11 +137,10 @@ vkr_allocator_allocate_memory(struct virgl_resource *res)
    }
 
 #ifdef _WIN32
+   /* The exported descriptor owns this NT handle through AllocateMemory.
+    * OPAQUE_WIN32 imports leave ownership with the application. */
    HANDLE import_handle = os_get_win32_handle_from_fd(fd);
-   HANDLE dup_handle = NULL;
-   if (import_handle == INVALID_HANDLE_VALUE ||
-       !DuplicateHandle(GetCurrentProcess(), import_handle, GetCurrentProcess(), &dup_handle,
-                        0, FALSE, DUPLICATE_SAME_ACCESS)) {
+   if (!import_handle || import_handle == INVALID_HANDLE_VALUE) {
       os_close_fd(fd);
       return NULL;
    }
@@ -152,7 +151,7 @@ vkr_allocator_allocate_memory(struct virgl_resource *res)
          &(VkImportMemoryWin32HandleInfoKHR){
             .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR,
             .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT,
-            .handle = dup_handle,
+            .handle = import_handle,
             .name = NULL,
          },
       .allocationSize = res->vulkan_info.allocation_size,
@@ -173,9 +172,6 @@ vkr_allocator_allocate_memory(struct virgl_resource *res)
 
    VkDeviceMemory mem_handle;
    if (vk->AllocateMemory(dev_handle, &alloc_info, NULL, &mem_handle) != VK_SUCCESS) {
-#ifdef _WIN32
-      CloseHandle(dup_handle);
-#endif
       os_close_fd(fd);
       return NULL;
    }
