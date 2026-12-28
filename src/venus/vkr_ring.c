@@ -189,6 +189,11 @@ vkr_ring_now(void)
    return ns_per_sec * now.tv_sec + now.tv_nsec;
 }
 
+#ifdef _WIN32
+/* The kernel object outlives TLS unless the owning ring worker closes it. */
+static _Thread_local HANDLE relax_timer;
+#endif
+
 static void
 vkr_ring_relax(uint32_t *iter)
 {
@@ -218,7 +223,6 @@ vkr_ring_relax(uint32_t *iter)
     *
     * Falling back to Sleep((us+999)/1000) when the timer can't be created
     * just preserves the previous millisecond-granularity behavior. */
-   static _Thread_local HANDLE relax_timer = NULL;
    if (!relax_timer) {
       relax_timer = CreateWaitableTimerExW(
          NULL, NULL,
@@ -391,6 +395,10 @@ vkr_ring_thread(void *arg)
 
 out:
 #ifdef _WIN32
+   if (relax_timer) {
+      CloseHandle(relax_timer);
+      relax_timer = NULL;
+   }
    vkr_mmcss_leave(mmcss);
 #endif
    if (ret < 0) {
