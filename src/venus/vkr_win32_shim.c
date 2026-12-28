@@ -414,7 +414,8 @@ vkr_win32_ImportFenceFdKHR(VkDevice device,
 
    VkResult result =
       entry->dev->ImportFenceWin32HandleKHR(device, &win32_info);
-   if (dup_handle != INVALID_HANDLE_VALUE && result != VK_SUCCESS)
+   /* OPAQUE_WIN32 imports never take ownership of the NT handle. */
+   if (dup_handle != INVALID_HANDLE_VALUE)
       CloseHandle(dup_handle);
    return result;
 }
@@ -457,7 +458,7 @@ vkr_win32_ImportSemaphoreFdKHR(
 
    VkResult result =
       entry->dev->ImportSemaphoreWin32HandleKHR(device, &win32_info);
-   if (dup_handle != INVALID_HANDLE_VALUE && result != VK_SUCCESS)
+   if (dup_handle != INVALID_HANDLE_VALUE)
       CloseHandle(dup_handle);
    return result;
 }

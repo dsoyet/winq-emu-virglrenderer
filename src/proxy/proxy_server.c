@@ -71,6 +71,7 @@ proxy_server_destroy(struct proxy_server *srv)
  */
 
 #include "c11/threads.h"
+#include "util/os_file.h"
 #include "vkr_renderer.h"
 #include "virgl_util.h"
 
@@ -419,9 +420,10 @@ server_context_worker_thread(void *arg)
             /* The receiver always reads the inline descriptor count. */
             if (!server_send_reply_with_fds(w->socket_fd, &reply, sizeof(reply), NULL, 0))
                goto done;
-         } else {
-            server_send_reply_with_fds(w->socket_fd, &reply, sizeof(reply),
-                                       &res_fd, 1);
+         } else if (!server_send_reply_with_fds(w->socket_fd, &reply, sizeof(reply),
+                                                &res_fd, 1)) {
+            os_close_fd(res_fd);
+            goto done;
          }
          break;
       }
@@ -442,9 +444,16 @@ server_context_worker_thread(void *arg)
          }
 
          mtx_lock(&state->renderer_mutex);
-         vkr_renderer_import_resource(w->ctx_id, imp_body.res_id,
-                                      imp_body.fd_type, fds[0], imp_body.size);
+         bool ok = vkr_renderer_import_resource(w->ctx_id, imp_body.res_id,
+                                                imp_body.fd_type, fds[0], imp_body.size);
          mtx_unlock(&state->renderer_mutex);
+
+         /* The proxy sent its own duplicate. Only a successful GPU import
+          * retains it in vkr_resource. SHM retains just the mapped view. */
+         if (!ok || imp_body.fd_type == VIRGL_RESOURCE_FD_SHM)
+            os_close_fd(fds[0]);
+         if (!ok)
+            proxy_log("server worker: failed to import resource %u", imp_body.res_id);
          break;
       }
 
