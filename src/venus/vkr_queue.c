@@ -6,7 +6,7 @@
 #include "vkr_queue.h"
 
 #ifdef _WIN32
-#include <windows.h>
+#include "vkr_mmcss.h"
 #endif
 
 #include "venus-protocol/vn_protocol_renderer_queue.h"
@@ -221,25 +221,7 @@ vkr_queue_thread(void *arg)
    u_thread_setname(thread_name);
 
 #ifdef _WIN32
-   /* Same MMCSS treatment as the ring thread: this thread retires GPU
-    * fences via WaitForFences and signals the guest, so its scheduling
-    * latency directly affects per-frame submit/retire turnaround. */
-   {
-      typedef HANDLE (WINAPI *PFN_AvSetMmThreadCharacteristicsW)(LPCWSTR, LPDWORD);
-      static PFN_AvSetMmThreadCharacteristicsW pAvSet = NULL;
-      static int avrt_tried = 0;
-      if (!avrt_tried) {
-         avrt_tried = 1;
-         HMODULE h = LoadLibraryW(L"avrt.dll");
-         if (h)
-            pAvSet = (PFN_AvSetMmThreadCharacteristicsW)
-               GetProcAddress(h, "AvSetMmThreadCharacteristicsW");
-      }
-      if (pAvSet) {
-         DWORD task_index = 0;
-         (void)pAvSet(L"Pro Audio", &task_index);
-      }
-   }
+   const struct vkr_mmcss mmcss = vkr_mmcss_enter();
 #endif
 
    mtx_lock(&queue->sync_thread.mutex);
@@ -274,6 +256,9 @@ vkr_queue_thread(void *arg)
    }
    mtx_unlock(&queue->sync_thread.mutex);
 
+#ifdef _WIN32
+   vkr_mmcss_leave(mmcss);
+#endif
    return 0;
 }
 
