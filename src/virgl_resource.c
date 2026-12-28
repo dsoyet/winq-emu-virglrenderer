@@ -155,7 +155,11 @@ virgl_resource_create_from_fd(uint32_t res_id,
    res->iov = iov;
    res->iov_count = iov_count;
 
-   if (vulkan_info && fd_type == VIRGL_RESOURCE_FD_OPAQUE)
+   if (vulkan_info && (fd_type == VIRGL_RESOURCE_FD_OPAQUE
+#ifdef _WIN32
+                       || fd_type == VIRGL_RESOURCE_FD_DMABUF
+#endif
+                       ))
       res->vulkan_info = *vulkan_info;
 
    return res;

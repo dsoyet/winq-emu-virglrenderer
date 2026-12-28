@@ -38,6 +38,13 @@ struct iovec;
 
 #define VIRGL_EXPORT  __attribute__((visibility("default")))
 
+#ifdef _WIN32
+/* On success the caller owns one NT HANDLE and must CloseHandle it. */
+VIRGL_EXPORT int virgl_renderer_export_win32_memory(uint32_t id, void **handle,
+                                       uint8_t uuid[16], uint8_t driver[16],
+                                       uint64_t *size, uint32_t *type);
+#endif
+
 typedef void *virgl_renderer_gl_context;
 
 struct virgl_renderer_gl_ctx_param {

@@ -424,7 +424,11 @@ proxy_context_get_blob(struct virgl_context *base,
    blob->u.fd = reply_fd;
    blob->map_info = reply.map_info;
 
-   if (reply.fd_type == VIRGL_RESOURCE_FD_OPAQUE)
+   if (reply.fd_type == VIRGL_RESOURCE_FD_OPAQUE
+#ifdef _WIN32
+       || reply.fd_type == VIRGL_RESOURCE_FD_DMABUF
+#endif
+   )
       blob->vulkan_info = reply.vulkan_info;
 
    proxy_context_resource_add(ctx, res_id);

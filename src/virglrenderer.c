@@ -1161,7 +1161,7 @@ int virgl_renderer_resource_create_blob(const struct virgl_renderer_resource_cre
    TRACE_FUNC();
    struct virgl_resource *res;
    struct virgl_context *ctx;
-   struct virgl_context_blob blob;
+   struct virgl_context_blob blob = { 0 };
    bool has_host_storage;
    bool has_guest_storage;
    int ret;
@@ -1638,3 +1638,28 @@ int virgl_renderer_get_dev_fd(int ctx_id)
 
    return ctx->get_device_fd(ctx);
 }
+
+#ifdef _WIN32
+int virgl_renderer_export_win32_memory(uint32_t id, void **handle,
+                                       uint8_t uuid[16], uint8_t driver[16],
+                                       uint64_t *size, uint32_t *type)
+{
+   struct virgl_resource *res = virgl_resource_lookup(id);
+   if (!res || !handle || !uuid || !driver || !size || !type ||
+       res->vulkan_info.dedicated ||
+       !res->vulkan_info.allocation_size || !os_fd_is_handle_token(res->fd) ||
+       !os_win32_memory_type_bits(res->fd))
+      return -EINVAL;
+
+   HANDLE src = os_get_win32_handle_from_fd(res->fd);
+   if (!DuplicateHandle(GetCurrentProcess(), src, GetCurrentProcess(), handle,
+                        0, FALSE, DUPLICATE_SAME_ACCESS))
+      return -EIO;
+
+   memcpy(uuid, res->vulkan_info.device_uuid, 16);
+   memcpy(driver, res->vulkan_info.driver_uuid, 16);
+   *size = res->vulkan_info.allocation_size;
+   *type = res->vulkan_info.memory_type_index;
+   return 0;
+}
+#endif

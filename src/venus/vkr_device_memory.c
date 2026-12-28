@@ -534,6 +534,11 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
    mem->udmabuf_fd = udmabuf_fd;
    mem->gbm_bo = gbm_bo;
    mem->allocation_size = alloc_info->allocationSize;
+#ifdef _WIN32
+   const VkMemoryDedicatedAllocateInfo *dedicated =
+      vkr_find_struct(alloc_info->pNext, VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO);
+   mem->dedicated = dedicated && (dedicated->image || dedicated->buffer);
+#endif
    mem->memory_type_index = mem_type_index;
 }
 
@@ -718,7 +723,16 @@ vkr_device_memory_export_blob(struct vkr_device_memory *mem,
             :
 #endif
             VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+   } else {
+      vkr_log("mem is not exportable");
+      return false;
+   }
 
+   if (fd_type == VIRGL_RESOURCE_FD_OPAQUE
+#ifdef _WIN32
+       || fd_type == VIRGL_RESOURCE_FD_DMABUF
+#endif
+   ) {
       STATIC_ASSERT(sizeof(vulkan_info.device_uuid) == VK_UUID_SIZE);
       STATIC_ASSERT(sizeof(vulkan_info.driver_uuid) == VK_UUID_SIZE);
 
@@ -729,9 +743,9 @@ vkr_device_memory_export_blob(struct vkr_device_memory *mem,
 
       vulkan_info.allocation_size = mem->allocation_size;
       vulkan_info.memory_type_index = mem->memory_type_index;
-   } else {
-      vkr_log("mem is not exportable");
-      return false;
+#ifdef _WIN32
+      vulkan_info.dedicated = mem->dedicated;
+#endif
    }
 
    int fd;

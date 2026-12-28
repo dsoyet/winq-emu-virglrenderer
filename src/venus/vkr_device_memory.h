@@ -28,6 +28,9 @@ struct vkr_device_memory {
 
    uint64_t allocation_size;
    uint32_t memory_type_index;
+#ifdef _WIN32
+   bool dedicated;
+#endif
 
    bool exported;
 };

@@ -200,7 +200,11 @@ vkr_renderer_create_resource(uint32_t ctx_id,
    *out_res_fd = blob.u.fd;
    *out_map_info = blob.map_info;
 
-   if (blob.type == VIRGL_RESOURCE_FD_OPAQUE) {
+   if (blob.type == VIRGL_RESOURCE_FD_OPAQUE
+#ifdef _WIN32
+       || blob.type == VIRGL_RESOURCE_FD_DMABUF
+#endif
+   ) {
       assert(out_vulkan_info);
       *out_vulkan_info = blob.vulkan_info;
    }
