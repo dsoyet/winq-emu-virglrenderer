@@ -111,6 +111,12 @@ struct vrend_resource {
    uint64_t size;
    GLbitfield buffer_storage_flags;
    GLuint memobj;
+#ifdef _WIN32
+   void *import_handle;
+   GLuint linear_pbo;
+   GLint linear_row_length;
+   uintptr_t linear_offset;
+#endif
 
    uint32_t blob_id;
    struct list_head head;

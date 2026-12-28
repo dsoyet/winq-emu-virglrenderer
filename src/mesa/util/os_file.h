@@ -46,6 +46,12 @@ os_get_win32_handle_from_fd(int fd);
 
 int
 os_wrap_win32_handle(HANDLE handle);
+
+int
+os_wrap_win32_memory(HANDLE handle, unsigned memory_type_bits);
+
+unsigned
+os_win32_memory_type_bits(int fd);
 #endif
 
 /*

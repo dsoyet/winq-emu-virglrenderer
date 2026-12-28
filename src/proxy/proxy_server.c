@@ -6,6 +6,7 @@
 #include "proxy_server.h"
 
 #ifdef _WIN32
+#include <winsock2.h>
 #include <windows.h>
 #include <errno.h>
 #include <io.h>
@@ -155,12 +156,6 @@ server_recv_with_fds(int fd, void *data, size_t size,
 
    *out_fd_count = (int)fd_count;
    return true;
-}
-
-static bool
-server_send_reply(int fd, const void *data, size_t size)
-{
-   return server_send_all(fd, data, size);
 }
 
 static bool
@@ -417,7 +412,9 @@ server_context_worker_thread(void *arg)
 
          if (!ok || res_fd < 0) {
             reply.fd_type = VIRGL_RESOURCE_FD_INVALID;
-            server_send_reply(w->socket_fd, &reply, sizeof(reply));
+            /* The receiver always reads the inline descriptor count. */
+            if (!server_send_reply_with_fds(w->socket_fd, &reply, sizeof(reply), NULL, 0))
+               goto done;
          } else {
             server_send_reply_with_fds(w->socket_fd, &reply, sizeof(reply),
                                        &res_fd, 1);
@@ -426,15 +423,12 @@ server_context_worker_thread(void *arg)
       }
 
       case RENDER_CONTEXT_OP_IMPORT_RESOURCE: {
-         struct {
-            uint32_t res_id;
-            enum virgl_resource_fd_type fd_type;
-            uint64_t size;
-         } imp_body;
-
+         /* Preserve the wire struct's padding before the 64-bit size. */
+         struct render_context_op_import_resource_request imp_body;
          int fds[1];
          int fd_count;
-         if (!server_recv_with_fds(w->socket_fd, &imp_body, sizeof(imp_body),
+         if (!server_recv_with_fds(w->socket_fd, (char *)&imp_body + sizeof(hdr),
+                                   sizeof(imp_body) - sizeof(hdr),
                                    fds, 1, &fd_count))
             goto done;
 
@@ -481,10 +475,13 @@ done:
       mtx_unlock(&state->renderer_mutex);
    }
 
+   mtx_lock(&state->workers_mutex);
+   w->timeline_seqnos = NULL;
    if (w->shmem_ptr)
       UnmapViewOfFile(w->shmem_ptr);
-
    closesocket((SOCKET)w->socket_fd);
+   w->socket_fd = -1;
+   mtx_unlock(&state->workers_mutex);
    return 0;
 }
 
@@ -492,9 +489,14 @@ static void
 server_destroy_worker(struct server_thread_state *state,
                       struct server_context_worker *w)
 {
-   /* Close our end; worker thread will exit when recv fails */
-   closesocket((SOCKET)w->socket_fd);
+   /* The server is the only list writer. Keep the entry alive for fence
+    * callbacks while the worker drains queues. Never join under their lock.
+    * The worker owns the socket and closes it exactly once. */
+   if (w->socket_fd != -1)
+      shutdown((SOCKET)w->socket_fd, SD_BOTH);
+   mtx_unlock(&state->workers_mutex);
    thrd_join(w->thread, NULL);
+   mtx_lock(&state->workers_mutex);
 
    list_del(&w->head);
    free(w);

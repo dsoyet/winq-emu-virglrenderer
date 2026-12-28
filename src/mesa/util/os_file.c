@@ -30,6 +30,7 @@
 struct os_win32_handle_entry {
    int token;
    HANDLE handle;
+   unsigned memory_type_bits;
 };
 
 static CRITICAL_SECTION os_win32_handle_mutex;
@@ -66,8 +67,8 @@ os_win32_handle_find_index_locked(int token)
    return -1;
 }
 
-static int
-os_win32_handle_insert(HANDLE handle)
+int
+os_wrap_win32_memory(HANDLE handle, unsigned memory_type_bits)
 {
    os_win32_handle_ensure_init();
    EnterCriticalSection(&os_win32_handle_mutex);
@@ -89,10 +90,22 @@ os_win32_handle_insert(HANDLE handle)
    os_win32_handles[os_win32_handle_count++] = (struct os_win32_handle_entry){
       .token = token,
       .handle = handle,
+      .memory_type_bits = memory_type_bits,
    };
 
    LeaveCriticalSection(&os_win32_handle_mutex);
    return token;
+}
+
+unsigned
+os_win32_memory_type_bits(int fd)
+{
+   os_win32_handle_ensure_init();
+   EnterCriticalSection(&os_win32_handle_mutex);
+   const ptrdiff_t idx = os_win32_handle_find_index_locked(fd);
+   unsigned bits = idx >= 0 ? os_win32_handles[idx].memory_type_bits : 0;
+   LeaveCriticalSection(&os_win32_handle_mutex);
+   return bits;
 }
 
 bool
@@ -126,7 +139,7 @@ os_wrap_win32_handle(HANDLE handle)
    if (!handle || handle == INVALID_HANDLE_VALUE)
       return -1;
 
-   return os_win32_handle_insert(handle);
+   return os_wrap_win32_memory(handle, 0);
 }
 
 int
@@ -178,7 +191,10 @@ os_dupfd_cloexec(int fd)
          return -1;
       }
 
-      return os_wrap_win32_handle(dup_handle);
+      int token = os_wrap_win32_memory(dup_handle, os_win32_memory_type_bits(fd));
+      if (token < 0)
+         CloseHandle(dup_handle);
+      return token;
    }
 
    /*

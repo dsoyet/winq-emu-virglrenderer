@@ -5276,6 +5276,25 @@ static GLuint vrend_draw_bind_samplers_shader(struct vrend_sub_context *sub_ctx,
       int i = u_bit_scan(&mask);
       struct vrend_sampler_view *tview = shader_view->views[i];
 
+#ifdef _WIN32
+      if (tview && tview->texture->linear_pbo) {
+         struct vrend_resource *res = tview->texture;
+         GLint buffer, row_length, alignment;
+         glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &buffer);
+         glGetIntegerv(GL_UNPACK_ROW_LENGTH, &row_length);
+         glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
+         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, res->linear_pbo);
+         glPixelStorei(GL_UNPACK_ROW_LENGTH, res->linear_row_length);
+         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+         glTextureSubImage2D(res->gl_id, 0, 0, 0, res->base.width0, res->base.height0,
+                             tex_conv_table[res->base.format].glformat,
+                             tex_conv_table[res->base.format].gltype,
+                             (const void *)res->linear_offset);
+         glPixelStorei(GL_UNPACK_ALIGNMENT, alignment);
+         glPixelStorei(GL_UNPACK_ROW_LENGTH, row_length);
+         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, buffer);
+      }
+#endif
       if ((dirty & (1 << i)) && tview) {
          glActiveTexture(GL_TEXTURE0 + next_sampler_id);
          glUniform1i(sprog->sampler_locs[shader_type][sampler_index], next_sampler_id);
@@ -8954,7 +8973,15 @@ void vrend_renderer_resource_destroy(struct vrend_resource *res)
    }
 
    if (has_bit(res->storage_bits, VREND_STORAGE_GL_MEMOBJ)) {
+#ifdef _WIN32
+      if (res->linear_pbo)
+         glDeleteBuffers(1, &res->linear_pbo);
+#endif
       glDeleteMemoryObjectsEXT(1, &res->memobj);
+#ifdef _WIN32
+      if (res->import_handle)
+         CloseHandle(res->import_handle);
+#endif
    }
 
 #ifdef ENABLE_GBM
@@ -13552,10 +13579,7 @@ vrend_renderer_pipe_resource_set_type(struct vrend_context *ctx,
             return EINVAL;
          }
 
-         /* Duplicate the HANDLE — glImportMemoryWin32HandleEXT takes
-          * ownership semantically equivalent to DuplicateHandle, and we
-          * must keep our own reference alive through the memory object's
-          * lifetime. */
+         /* Keep an independent NT handle through the GL object's lifetime. */
          HANDLE dup_handle = NULL;
          if (!DuplicateHandle(GetCurrentProcess(), handle,
                               GetCurrentProcess(), &dup_handle,
@@ -13574,7 +13598,7 @@ vrend_renderer_pipe_resource_set_type(struct vrend_context *ctx,
                                       GL_HANDLE_TYPE_OPAQUE_WIN32_EXT,
                                       dup_handle);
          os_close_fd(fd);
-         (void)dup_handle; /* ownership transferred to the memory object */
+         gr->import_handle = dup_handle;
 #else
          if (!has_feature(feat_memory_object_fd)) {
             if (fd >= 0) os_close_fd(fd);
@@ -13599,8 +13623,39 @@ vrend_renderer_pipe_resource_set_type(struct vrend_context *ctx,
          glBindTexture(gr->target, gr->gl_id);
          GLsizei width = (GLsizei)args->width;
          GLsizei height = (GLsizei)args->height;
-         glTexParameteri(gr->target, GL_TEXTURE_TILING_EXT, GL_LINEAR_TILING_EXT);
-         glTexStorageMem2DEXT(gr->target, 1, internalformat, width, height, mem_object, 0);
+#ifdef _WIN32
+         /* A linear Venus image cannot be sampled as a tiled GL texture.
+          * When only optimal tiling is available, import as a pixel buffer
+          * and let GL copy the pitched rows before sampling. */
+         GLint modes[2] = { 0 };
+         glGetInternalformativ(gr->target, internalformat, GL_TILING_TYPES_EXT, 2, modes);
+         if (modes[0] != GL_LINEAR_TILING_EXT && modes[1] != GL_LINEAR_TILING_EXT) {
+            unsigned cpp = util_format_get_blocksize(gr->base.format);
+            unsigned stride = args->plane_strides[0];
+            uint64_t end = args->plane_offsets[0] + (uint64_t)(height - 1) * stride +
+                           (uint64_t)width * cpp;
+            if (!cpp || args->plane_count != 1 || !width || !height ||
+                stride % cpp || stride / cpp < args->width || stride / cpp > INT_MAX ||
+                (args->modifier != 0 && args->modifier != 0x00ffffffffffffffULL) ||
+                util_format_is_compressed(gr->base.format) ||
+                end > res->map_size || !epoxy_has_gl_extension("GL_ARB_direct_state_access")) {
+               glDeleteTextures(1, &gr->gl_id);
+               glDeleteMemoryObjectsEXT(1, &mem_object);
+               CloseHandle(dup_handle);
+               FREE(gr);
+               return EINVAL;
+            }
+            gr->linear_row_length = stride / cpp;
+            gr->linear_offset = args->plane_offsets[0];
+            glCreateBuffers(1, &gr->linear_pbo);
+            glNamedBufferStorageMemEXT(gr->linear_pbo, res->map_size, mem_object, 0);
+            glTexStorage2D(gr->target, 1, internalformat, width, height);
+         } else
+#endif
+         {
+            glTexParameteri(gr->target, GL_TEXTURE_TILING_EXT, GL_LINEAR_TILING_EXT);
+            glTexStorageMem2DEXT(gr->target, 1, internalformat, width, height, mem_object, 0);
+         }
          glBindTexture(gr->target, 0);
          gr->is_imported = true;
       }

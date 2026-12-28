@@ -506,6 +506,9 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
    free(all_queue_infos);
    if (args->ret != VK_SUCCESS) {
       struct vn_device_proc_table *vk = &dev->proc_table;
+#ifdef _WIN32
+      vkr_win32_device_remove_shim(dev);
+#endif
       vk->DestroyDevice(dev->base.handle.device, NULL);
       free(dev);
       return;

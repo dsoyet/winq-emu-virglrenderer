@@ -318,7 +318,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
    struct vkr_physical_device *physical_dev = dev->physical_device;
 
    VkMemoryAllocateInfo *alloc_info = (VkMemoryAllocateInfo *)args->pAllocateInfo;
-   const uint32_t mem_type_index = alloc_info->memoryTypeIndex;
+   uint32_t mem_type_index = alloc_info->memoryTypeIndex;
    if (unlikely(mem_type_index >= physical_dev->memory_properties.memoryTypeCount)) {
       args->ret = VK_ERROR_UNKNOWN;
       return;
@@ -347,6 +347,24 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
       }
 
       prev_of_res_info->pNext = import_info;
+#ifdef _WIN32
+      if (import_info == &local_import_win32_info) {
+         struct vkr_resource *res = vkr_context_get_resource(ctx, res_info->resourceId);
+         unsigned bits = os_win32_memory_type_bits(res->u.fd);
+         if (bits) {
+            uint32_t actual = __builtin_ctz(bits);
+            const VkMemoryType *types = physical_dev->memory_properties.memoryTypes;
+            if (actual >= physical_dev->memory_properties.memoryTypeCount ||
+                (types[actual].propertyFlags & types[mem_type_index].propertyFlags) !=
+                   types[mem_type_index].propertyFlags) {
+               CloseHandle(local_import_win32_info.handle);
+               args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
+               return;
+            }
+            alloc_info->memoryTypeIndex = mem_type_index = actual;
+         }
+      }
+#endif
    }
 
    VkExportMemoryAllocateInfo *export_info =
@@ -379,14 +397,19 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
        * dma_buf fd export support, we must use gbm bo import path instead of forcing
        * opaque fd export. e.g. the client driver uses external memory for wsi image.
        */
-      const bool no_dma_buf_export =
+      /* Win32 shim exports use the checked opaque handle path, including
+       * Vulkan allocation metadata required by the host-visible mapper. */
+      const bool allow_opaque_export =
+#ifdef _WIN32
+         physical_dev->dma_buf_shim_active ||
+#endif
          !export_info ||
          !(export_info->handleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
       const bool force_gbm_import = !!physical_dev->gbm_device;
       const bool force_udmabuf_import = physical_dev->udmabuf_dev_fd >= 0;
       if (!(force_gbm_import || force_udmabuf_import) &&
           (physical_dev->is_dma_buf_fd_export_supported ||
-           (physical_dev->is_opaque_fd_export_supported && no_dma_buf_export))) {
+           (physical_dev->is_opaque_fd_export_supported && allow_opaque_export))) {
          const VkExternalMemoryHandleTypeFlagBits guest_handle_type =
             physical_dev->is_dma_buf_fd_export_supported
                ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
@@ -490,14 +513,15 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
 #endif
 
    struct vkr_device_memory *mem = vkr_device_memory_create_and_add(ctx, args);
+#ifdef _WIN32
+   if (local_import_win32_info.handle &&
+       local_import_win32_info.handle != INVALID_HANDLE_VALUE)
+      CloseHandle(local_import_win32_info.handle);
+#endif
+
    if (!mem) {
       if (local_import_info.fd >= 0)
          os_close_fd(local_import_info.fd);
-#ifdef _WIN32
-      if (local_import_win32_info.handle &&
-          local_import_win32_info.handle != INVALID_HANDLE_VALUE)
-         CloseHandle(local_import_win32_info.handle);
-#endif
       if (gbm_bo)
          vkr_gbm_bo_destroy(gbm_bo);
       return;
@@ -568,6 +592,19 @@ vkr_dispatch_vkGetMemoryResourcePropertiesMESA(
    }
 
    vn_replace_vkGetMemoryResourcePropertiesMESA_args_handle(args);
+#ifdef _WIN32
+   /* OPAQUE_WIN32 requires the exporting memory type. It is not a valid
+    * handle type for vkGetMemoryWin32HandlePropertiesKHR. */
+   if (res->fd_type == VIRGL_RESOURCE_FD_OPAQUE ||
+       res->fd_type == VIRGL_RESOURCE_FD_DMABUF) {
+      unsigned bits = os_win32_memory_type_bits(res->u.fd);
+      if (!bits) {
+         args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
+         return;
+      }
+      args->pMemoryResourceProperties->memoryTypeBits = bits;
+      args->ret = VK_SUCCESS;
+#else
    if (res->fd_type == VIRGL_RESOURCE_FD_DMABUF) {
       static const VkExternalMemoryHandleTypeFlagBits handle_type =
          VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
@@ -582,21 +619,6 @@ vkr_dispatch_vkGetMemoryResourcePropertiesMESA(
          return;
 
       args->pMemoryResourceProperties->memoryTypeBits = mem_fd_props.memoryTypeBits;
-#ifdef _WIN32
-   } else if (res->fd_type == VIRGL_RESOURCE_FD_OPAQUE &&
-              dev->GetMemoryWin32HandlePropertiesKHR) {
-      HANDLE handle = os_get_win32_handle_from_fd(res->u.fd);
-      VkMemoryWin32HandlePropertiesKHR props = {
-         .sType = VK_STRUCTURE_TYPE_MEMORY_WIN32_HANDLE_PROPERTIES_KHR,
-         .pNext = NULL,
-         .memoryTypeBits = 0,
-      };
-      args->ret = dev->GetMemoryWin32HandlePropertiesKHR(
-         args->device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT, handle, &props);
-      if (args->ret != VK_SUCCESS)
-         return;
-
-      args->pMemoryResourceProperties->memoryTypeBits = props.memoryTypeBits;
 #endif
    } else {
       args->ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
@@ -752,7 +774,7 @@ vkr_device_memory_export_blob(struct vkr_device_memory *mem,
             vkr_log("mem win32 handle export failed (vk ret %d)", ret);
             return false;
          }
-         fd = os_wrap_win32_handle(handle);
+         fd = os_wrap_win32_memory(handle, 1u << mem->memory_type_index);
          if (fd < 0) {
             CloseHandle(handle);
             return false;

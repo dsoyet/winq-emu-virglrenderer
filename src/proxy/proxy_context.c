@@ -479,6 +479,9 @@ proxy_context_attach_resource(struct virgl_context *base, struct virgl_resource 
     * case for importing external Vulkan opaque resource.
     */
    if (res->fd_type != VIRGL_RESOURCE_FD_INVALID &&
+#ifdef _WIN32
+       res->fd_type != VIRGL_RESOURCE_FD_OPAQUE &&
+#endif
        res->fd_type != VIRGL_RESOURCE_FD_DMABUF &&
        res->fd_type != VIRGL_RESOURCE_FD_SHM) {
       proxy_log("failed to attach res %d with fd_type %d", res_id, res->fd_type);
@@ -516,11 +519,27 @@ proxy_context_attach_resource(struct virgl_context *base, struct virgl_resource 
       .fd_type = res_fd_type,
       .size = res_size,
    };
-   if (!proxy_socket_send_request_with_fds(&ctx->socket, &req, sizeof(req), &res_fd, 1))
-      proxy_log("failed to attach res %d", res_id);
-
-   if (res_fd >= 0 && close_res_fd)
+#ifdef _WIN32
+   /* In-process transport shares the handle table. Give the worker its own
+    * reference, just as SCM_RIGHTS would on a Unix socket. */
+   if (!close_res_fd) {
+      res_fd = os_dupfd_cloexec(res_fd);
+      if (res_fd < 0) {
+         proxy_log("failed to duplicate res %d", res_id);
+         return;
+      }
+   }
+#endif
+   bool sent = proxy_socket_send_request_with_fds(&ctx->socket, &req, sizeof(req), &res_fd, 1);
+#ifdef _WIN32
+   close_res_fd = !sent;
+#endif
+   if (close_res_fd)
       os_close_fd(res_fd);
+   if (!sent) {
+      proxy_log("failed to attach res %d", res_id);
+      return;
+   }
 
    proxy_context_resource_add(ctx, res_id);
 }

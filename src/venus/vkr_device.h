@@ -33,6 +33,15 @@ struct vkr_win32_deferred_handle {
 
 #include "vkr_context.h"
 
+#ifdef _WIN32
+struct vkr_win32_device_entry {
+   VkDevice handle;
+   struct vkr_device *dev;
+   struct vn_device_proc_table saved_proc_table;
+   struct vkr_win32_device_entry *next;
+};
+#endif
+
 struct vkr_device {
    struct vkr_object base;
 
@@ -41,6 +50,7 @@ struct vkr_device {
    struct vn_device_proc_table proc_table;
 
 #ifdef _WIN32
+   struct vkr_win32_device_entry shim;
    PFN_vkGetMemoryWin32HandleKHR GetMemoryWin32HandleKHR;
    PFN_vkGetMemoryWin32HandlePropertiesKHR GetMemoryWin32HandlePropertiesKHR;
    PFN_vkGetFenceWin32HandleKHR GetFenceWin32HandleKHR;
