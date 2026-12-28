@@ -50,6 +50,10 @@ proxy_server_destroy(struct proxy_server *srv)
 #endif
    }
 
+#ifdef _WIN32
+   if (srv->started)
+      thrd_join(srv->thread, NULL);
+#endif
    free(srv);
 }
 
@@ -665,8 +669,7 @@ proxy_server_create_thread(struct proxy_server *srv)
 
    g_server_state = state;
 
-   thrd_t thread;
-   if (thrd_create(&thread, server_main_thread, state) != thrd_success) {
+   if (thrd_create(&srv->thread, server_main_thread, state) != thrd_success) {
       proxy_log("failed to create server thread");
       closesocket((SOCKET)socket_fds[0]);
       closesocket((SOCKET)socket_fds[1]);
@@ -675,10 +678,10 @@ proxy_server_create_thread(struct proxy_server *srv)
       free(state);
       return false;
    }
-   thrd_detach(thread);
+   srv->started = true;
 
    srv->client_fd = socket_fds[0];
-   srv->thread_data = state;
+
    return true;
 }
 
@@ -777,12 +780,7 @@ proxy_server_create(void)
 
    if (!proxy_socket_is_valid(srv->client_fd)) {
       proxy_log("invalid client fd type");
-#ifdef _WIN32
-      closesocket((SOCKET)srv->client_fd);
-#else
-      close(srv->client_fd);
-#endif
-      free(srv);
+      proxy_server_destroy(srv);
       return NULL;
    }
 

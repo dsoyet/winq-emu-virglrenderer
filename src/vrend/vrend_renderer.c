@@ -7918,8 +7918,9 @@ static void vrend_destroy_sub_context(struct vrend_sub_context *sub)
    glDeleteVertexArrays(1, &sub->vaoid);
    glBindVertexArray(0);
 
-   if (sub->current_so)
+   if (sub->current_so && has_feature(feat_transform_feedback2))
       glBindTransformFeedback(GL_TRANSFORM_FEEDBACK, 0);
+   sub->current_so = NULL;
 
    list_for_each_entry_safe(struct vrend_streamout_object, obj, &sub->streamout_list, head)
       vrend_destroy_streamout_object(obj);
@@ -8001,9 +8002,14 @@ void vrend_destroy_context(struct vrend_context *ctx)
    vrend_set_num_sampler_views(ctx, PIPE_SHADER_TESS_EVAL, 0, 0);
    vrend_set_num_sampler_views(ctx, PIPE_SHADER_COMPUTE, 0, 0);
 
-   vrend_set_streamout_targets(ctx, 0, 0, NULL);
-
+   /* Each sub-context unbinds its own streamout object. The host context
+    * may never have used transform feedback, even on a GL 4.x driver. */
    vrend_set_index_buffer(ctx, 0, 0, 0);
+
+   /* Blob resources not taken by vrend_get_blob_pipe still own their GL
+    * storage and imported memory. */
+   list_for_each_entry_safe(struct vrend_resource, res, &ctx->vrend_resources, head)
+      vrend_renderer_resource_destroy(res);
 
    list_for_each_entry_safe_rev(struct vrend_sub_context, sub, &ctx->sub_ctxs, head) {
       ctx->sub = sub;
@@ -8020,10 +8026,6 @@ void vrend_destroy_context(struct vrend_context *ctx)
 #ifdef ENABLE_VIDEO
    vrend_video_destroy_context(ctx->video);
 #endif
-
-   list_for_each_entry_safe(struct vrend_resource, res, &ctx->vrend_resources, head) {
-      free(res);
-   }
 
    list_for_each_entry_safe(struct vrend_untyped_resource, untyped_res, &ctx->untyped_resources, head)
       free(untyped_res);

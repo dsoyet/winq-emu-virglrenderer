@@ -8,7 +8,9 @@
 
 #include "proxy_common.h"
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include "c11/threads.h"
+#else
 #include <sys/types.h>
 #endif
 
@@ -18,8 +20,8 @@ struct proxy_server {
 #endif
    int client_fd;
 #ifdef _WIN32
-   /* opaque pointer to win32 server thread state */
-   void *thread_data;
+   thrd_t thread;
+   bool started;
 #endif
 };
 
