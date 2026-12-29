@@ -1647,14 +1647,12 @@ int virgl_renderer_export_win32_memory(uint32_t id, void **handle,
    struct virgl_resource *res = virgl_resource_lookup(id);
    if (!res || !handle || !uuid || !driver || !size || !type ||
        res->vulkan_info.dedicated ||
-       !res->vulkan_info.allocation_size || !os_fd_is_handle_token(res->fd) ||
-       !os_win32_memory_type_bits(res->fd))
+       !res->vulkan_info.allocation_size)
       return -EINVAL;
 
-   HANDLE src = os_get_win32_handle_from_fd(res->fd);
-   if (!DuplicateHandle(GetCurrentProcess(), src, GetCurrentProcess(), handle,
-                        0, FALSE, DUPLICATE_SAME_ACCESS))
-      return -EIO;
+   int ret = os_dup_win32_memory(res->fd, res->vulkan_info.memory_type_index, handle);
+   if (ret)
+      return ret;
 
    memcpy(uuid, res->vulkan_info.device_uuid, 16);
    memcpy(driver, res->vulkan_info.driver_uuid, 16);

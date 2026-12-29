@@ -97,6 +97,24 @@ os_wrap_win32_memory(HANDLE handle, unsigned memory_type_bits)
    return token;
 }
 
+int
+os_dup_win32_memory(int fd, unsigned type, HANDLE *copy)
+{
+   int ret = -EINVAL;
+   *copy = NULL;
+   os_win32_handle_ensure_init();
+   EnterCriticalSection(&os_win32_handle_mutex);
+   const ptrdiff_t idx = os_win32_handle_find_index_locked(fd);
+   if (idx >= 0 && type < 32 &&
+       (os_win32_handles[idx].memory_type_bits & (1u << type))) {
+      const HANDLE process = GetCurrentProcess();
+      ret = DuplicateHandle(process, os_win32_handles[idx].handle, process,
+                            copy, 0, FALSE, DUPLICATE_SAME_ACCESS) ? 0 : -EIO;
+   }
+   LeaveCriticalSection(&os_win32_handle_mutex);
+   return ret;
+}
+
 unsigned
 os_win32_memory_type_bits(int fd)
 {

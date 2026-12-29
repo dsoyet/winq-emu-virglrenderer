@@ -50,6 +50,10 @@ os_wrap_win32_handle(HANDLE handle);
 int
 os_wrap_win32_memory(HANDLE handle, unsigned memory_type_bits);
 
+/* Validate the type and duplicate the NT handle under the token table lock. */
+int
+os_dup_win32_memory(int fd, unsigned type, HANDLE *copy);
+
 unsigned
 os_win32_memory_type_bits(int fd);
 #endif
