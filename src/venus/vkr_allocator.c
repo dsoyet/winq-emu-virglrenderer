@@ -89,6 +89,10 @@ static struct vkr_allocator {
    VkDevice devices[VKR_ALLOCATOR_MAX_DEVICE_COUNT];
    uint8_t device_uuids[VKR_ALLOCATOR_MAX_DEVICE_COUNT][VK_UUID_SIZE];
    uint32_t device_count;
+#ifdef _WIN32
+   bool release_idle[VKR_ALLOCATOR_MAX_DEVICE_COUNT];
+   uint32_t imports[VKR_ALLOCATOR_MAX_DEVICE_COUNT];
+#endif
 
    struct list_head memories;
    struct vulkan_library vulkan_library;
@@ -96,11 +100,28 @@ static struct vkr_allocator {
 
 static bool vkr_allocator_initialized;
 
+static VkResult vkr_allocator_create_device(uint32_t i);
+
+static void
+vkr_allocator_drop_device(uint32_t i)
+{
+   if (vkr_allocator.devices[i]) {
+      struct vkr_dev_proc_table *vk = &vkr_allocator.proc_tables[i];
+      vk->DestroyDevice(vkr_allocator.devices[i], NULL);
+      vkr_allocator.devices[i] = VK_NULL_HANDLE;
+   }
+}
+
 static void
 vkr_allocator_free_memory(struct vkr_opaque_fd_mem_info *mem_info)
 {
    mem_info->vk->FreeMemory(mem_info->device, mem_info->device_memory, NULL);
    list_del(&mem_info->head);
+#ifdef _WIN32
+   uint32_t i = mem_info->vk - vkr_allocator.proc_tables;
+   if (!--vkr_allocator.imports[i] && vkr_allocator.release_idle[i])
+      vkr_allocator_drop_device(i);
+#endif
    free(mem_info);
 }
 
@@ -117,12 +138,8 @@ vkr_allocator_get_dev_idx(struct virgl_resource *res)
 }
 
 static struct vkr_opaque_fd_mem_info *
-vkr_allocator_allocate_memory(struct virgl_resource *res)
+vkr_allocator_import_memory(struct virgl_resource *res, uint32_t idx)
 {
-   const uint32_t idx = vkr_allocator_get_dev_idx(res);
-   if (idx == VKR_ALLOCATOR_MAX_DEVICE_COUNT)
-      return NULL;
-
    VkDevice dev_handle = vkr_allocator.devices[idx];
    if (dev_handle == VK_NULL_HANDLE)
       return NULL;
@@ -204,18 +221,13 @@ vkr_allocator_fini(void)
    list_for_each_entry_safe (struct vkr_opaque_fd_mem_info, mem_info, &vkr_allocator.memories, head)
       vkr_allocator_free_memory(mem_info);
 
-   for (uint32_t i = 0; i < vkr_allocator.device_count; i++) {
-      struct vkr_dev_proc_table *vk = &vkr_allocator.proc_tables[i];
-      vk->DestroyDevice(vkr_allocator.devices[i], NULL);
-   }
-
-   struct vkr_inst_proc_table *vk = &vkr_allocator.proc_table;
-   vk->DestroyInstance(vkr_allocator.instance, NULL);
+   for (uint32_t i = 0; i < vkr_allocator.device_count; i++)
+      vkr_allocator_drop_device(i);
+   if (vkr_allocator.instance)
+      vkr_allocator.proc_table.DestroyInstance(vkr_allocator.instance, NULL);
 
    vkr_library_unload(&vkr_allocator.vulkan_library);
-
    memset(&vkr_allocator, 0, sizeof(vkr_allocator));
-
    vkr_allocator_initialized = false;
 }
 
@@ -243,12 +255,12 @@ vkr_allocator_dev_proc_table_init(VkDevice dev_handle,
    vk->AllocateMemory = VN_GDPA(vkAllocateMemory);
    vk->FreeMemory = VN_GDPA(vkFreeMemory);
    vk->MapMemory = VN_GDPA(vkMapMemory);
-    vk->UnmapMemory = VN_GDPA(vkUnmapMemory);
+   vk->UnmapMemory = VN_GDPA(vkUnmapMemory);
 #undef VN_GDPA
 }
 
-int
-vkr_allocator_init(void)
+static VkResult
+vkr_allocator_create_device(uint32_t i)
 {
 #ifdef _WIN32
    static const char *required_extensions[] = {
@@ -260,12 +272,46 @@ vkr_allocator_init(void)
    };
 #endif
    struct vkr_inst_proc_table *vk = &vkr_allocator.proc_table;
+   float priority = 1.0;
+   VkDeviceQueueCreateInfo queue_info = {
+      .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+      /* Use any queue since we dont really need it.
+       * We are guaranteed at least one by the spec */
+      .queueFamilyIndex = 0,
+      .queueCount = 1,
+      .pQueuePriorities = &priority
+   };
+
+   VkDeviceCreateInfo dev_info = {
+      .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+      .queueCreateInfoCount = 1,
+      .pQueueCreateInfos = &queue_info,
+      .enabledExtensionCount = ARRAY_SIZE(required_extensions),
+      .ppEnabledExtensionNames = required_extensions,
+   };
+
+   VkDevice dev;
+   VkResult ret = vk->CreateDevice(vkr_allocator.physical_devices[i], &dev_info, NULL, &dev);
+   if (ret == VK_SUCCESS) {
+      vkr_allocator.devices[i] = dev;
+      vkr_allocator_dev_proc_table_init(dev, vk->GetDeviceProcAddr, &vkr_allocator.proc_tables[i]);
+   }
+   return ret;
+}
+
+int
+vkr_allocator_init(void)
+{
+   struct vkr_inst_proc_table *vk = &vkr_allocator.proc_table;
    VkResult res;
 
    bool ret = vkr_library_load(&vkr_allocator.vulkan_library);
    if (!ret) {
       return -1;
    }
+
+   list_inithead(&vkr_allocator.memories);
+   vkr_allocator_initialized = true;
 
    /* Get vkGetInstanceProcAddr from libvulkan */
    PFN_vkGetInstanceProcAddr get_proc_addr = vkr_allocator.vulkan_library.GetInstanceProcAddr;
@@ -310,52 +356,24 @@ vkr_allocator_init(void)
 
       memcpy(vkr_allocator.device_uuids[i], id_props.deviceUUID, VK_UUID_SIZE);
 
-      float priority = 1.0;
-      VkDeviceQueueCreateInfo queue_info = {
-         .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-         /* Use any queue since we dont really need it.
-          * We are guaranteed at least one by the spec */
-         .queueFamilyIndex = 0,
-         .queueCount = 1,
-         .pQueuePriorities = &priority
-      };
-
-      VkDeviceCreateInfo dev_info = {
-         .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-         .queueCreateInfoCount = 1,
-         .pQueueCreateInfos = &queue_info,
-         .enabledExtensionCount = ARRAY_SIZE(required_extensions),
-         .ppEnabledExtensionNames = required_extensions,
-      };
-
-      res = vk->CreateDevice(physical_dev_handle, &dev_info, NULL,
-                             &vkr_allocator.devices[i]);
-      if (res == VK_ERROR_EXTENSION_NOT_PRESENT) {
-         vkr_allocator.devices[i] = VK_NULL_HANDLE;
+#ifdef _WIN32
+      /* Intel retains imported Win32 allocations until the importing
+       * device is destroyed, even after UnmapMemory and FreeMemory.
+       * Keep that device only while at least one blob is mapped. */
+      if (props2.properties.vendorID == 0x8086) {
+         vkr_allocator.release_idle[i] = true;
          continue;
-      } else if (res != VK_SUCCESS) {
-         goto fail;
       }
-
-      vkr_allocator_dev_proc_table_init(vkr_allocator.devices[i], vk->GetDeviceProcAddr,
-                                        &vkr_allocator.proc_tables[i]);
+#endif
+      res = vkr_allocator_create_device(i);
+      if (res != VK_SUCCESS && res != VK_ERROR_EXTENSION_NOT_PRESENT)
+         goto fail;
    }
-
-   list_inithead(&vkr_allocator.memories);
 
    return 0;
 
 fail:
-   for (uint32_t i = 0; i < vkr_allocator.device_count; ++i) {
-      struct vkr_dev_proc_table *dev_vk = &vkr_allocator.proc_tables[i];
-      dev_vk->DestroyDevice(vkr_allocator.devices[i], NULL);
-   }
-   vk->DestroyInstance(vkr_allocator.instance, NULL);
-
-   memset(&vkr_allocator, 0, sizeof(vkr_allocator));
-
-   vkr_library_unload(&vkr_allocator.vulkan_library);
-
+   vkr_allocator_fini();
    return -1;
 }
 
@@ -365,15 +383,30 @@ vkr_allocator_resource_map(struct virgl_resource *res, void **map, uint64_t *out
    if (!vkr_allocator_initialized) {
       if (vkr_allocator_init())
          return -EINVAL;
-      vkr_allocator_initialized = true;
    }
 
    assert(vkr_allocator_initialized);
 
-   struct vkr_opaque_fd_mem_info *mem_info = vkr_allocator_allocate_memory(res);
-   if (!mem_info)
+   uint32_t idx = vkr_allocator_get_dev_idx(res);
+   if (idx == VKR_ALLOCATOR_MAX_DEVICE_COUNT)
       return -EINVAL;
 
+#ifdef _WIN32
+   if (vkr_allocator.release_idle[idx] && !vkr_allocator.devices[idx] &&
+       vkr_allocator_create_device(idx) != VK_SUCCESS)
+      return -EINVAL;
+#endif
+   struct vkr_opaque_fd_mem_info *mem_info = vkr_allocator_import_memory(res, idx);
+   if (!mem_info) {
+#ifdef _WIN32
+      if (vkr_allocator.release_idle[idx] && !vkr_allocator.imports[idx])
+         vkr_allocator_drop_device(idx);
+#endif
+      return -EINVAL;
+   }
+#ifdef _WIN32
+   vkr_allocator.imports[idx]++;
+#endif
    void *ptr;
    if (mem_info->vk->MapMemory(mem_info->device, mem_info->device_memory, 0,
                                mem_info->size, 0, &ptr) != VK_SUCCESS) {
