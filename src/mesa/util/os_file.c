@@ -97,6 +97,14 @@ os_wrap_win32_memory(HANDLE handle, unsigned memory_type_bits)
    return token;
 }
 
+static int
+os_dup_win32_handle_locked(ptrdiff_t idx, HANDLE *copy)
+{
+   const HANDLE process = GetCurrentProcess();
+   return DuplicateHandle(process, os_win32_handles[idx].handle, process,
+                          copy, 0, FALSE, DUPLICATE_SAME_ACCESS) ? 0 : -EIO;
+}
+
 int
 os_dup_win32_memory(int fd, unsigned type, HANDLE *copy)
 {
@@ -106,11 +114,8 @@ os_dup_win32_memory(int fd, unsigned type, HANDLE *copy)
    EnterCriticalSection(&os_win32_handle_mutex);
    const ptrdiff_t idx = os_win32_handle_find_index_locked(fd);
    if (idx >= 0 && type < 32 &&
-       (os_win32_handles[idx].memory_type_bits & (1u << type))) {
-      const HANDLE process = GetCurrentProcess();
-      ret = DuplicateHandle(process, os_win32_handles[idx].handle, process,
-                            copy, 0, FALSE, DUPLICATE_SAME_ACCESS) ? 0 : -EIO;
-   }
+       (os_win32_handles[idx].memory_type_bits & (1u << type)))
+      ret = os_dup_win32_handle_locked(idx, copy);
    LeaveCriticalSection(&os_win32_handle_mutex);
    return ret;
 }
@@ -200,20 +205,27 @@ os_file_create_unique(const char *filename, int filemode)
 int
 os_dupfd_cloexec(int fd)
 {
-   if (os_fd_is_handle_token(fd)) {
-      HANDLE handle = os_get_win32_handle_from_fd(fd);
+   os_win32_handle_ensure_init();
+   EnterCriticalSection(&os_win32_handle_mutex);
+   const ptrdiff_t idx = os_win32_handle_find_index_locked(fd);
+   if (idx >= 0) {
+      /* os_close_fd can remove this entry and close its NT handle as soon
+       * as we unlock. Duplicate the handle and snapshot its type together. */
+      const unsigned bits = os_win32_handles[idx].memory_type_bits;
       HANDLE dup_handle = NULL;
-      if (!DuplicateHandle(GetCurrentProcess(), handle, GetCurrentProcess(), &dup_handle,
-                           0, FALSE, DUPLICATE_SAME_ACCESS)) {
+      const int ret = os_dup_win32_handle_locked(idx, &dup_handle);
+      LeaveCriticalSection(&os_win32_handle_mutex);
+      if (ret) {
          errno = EBADF;
          return -1;
       }
 
-      int token = os_wrap_win32_memory(dup_handle, os_win32_memory_type_bits(fd));
+      int token = os_wrap_win32_memory(dup_handle, bits);
       if (token < 0)
          CloseHandle(dup_handle);
       return token;
    }
+   LeaveCriticalSection(&os_win32_handle_mutex);
 
    /*
     * On Windows child processes don't inherit handles by default:
