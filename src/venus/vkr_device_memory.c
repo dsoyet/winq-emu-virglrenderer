@@ -22,6 +22,7 @@ static inline int getpagesize(void) {
 
 #include "vkr_device_memory_gen.h"
 #include "vkr_physical_device.h"
+#include "vkr_win32_shim.h"
 
 static bool
 vkr_get_fd_info_from_resource_info(struct vkr_context *ctx,
@@ -557,6 +558,10 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
    const VkMemoryDedicatedAllocateInfo *dedicated =
       vkr_find_struct(alloc_info->pNext, VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO);
    mem->dedicated = dedicated && (dedicated->image || dedicated->buffer);
+   if (unlikely(dev->memory_stats)) {
+      mem->imported = import_info != NULL || local_import_info.fd >= 0;
+      vkr_win32_record_memory(mem, true);
+   }
 #endif
    mem->memory_type_index = mem_type_index;
 }
@@ -571,6 +576,10 @@ vkr_dispatch_vkFreeMemory(struct vn_dispatch_context *dispatch,
       return;
 
    vkr_device_memory_release(mem);
+#ifdef _WIN32
+   if (unlikely(mem->device->memory_stats))
+      vkr_win32_record_memory(mem, false);
+#endif
    vkr_device_memory_destroy_and_remove(dispatch->data, args);
 }
 

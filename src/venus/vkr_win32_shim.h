@@ -18,7 +18,11 @@
 
 #ifdef _WIN32
 
+#include <stdbool.h>
+#include <stdint.h>
+
 struct vkr_device;
+struct vkr_device_memory;
 
 /*
  * Install Win32 translation shims into the device proc table.
@@ -38,7 +42,10 @@ struct vkr_device;
  * types to prevent Intel driver crashes from handle value reuse.
  */
 void
-vkr_win32_device_install_shim(struct vkr_device *dev);
+vkr_win32_device_install_shim(struct vkr_device *dev, uint32_t ctx_id);
+
+void
+vkr_win32_record_memory(struct vkr_device_memory *mem, bool allocate);
 
 /*
  * Unregister a device from the shim's device map and restore the

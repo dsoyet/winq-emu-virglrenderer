@@ -7,6 +7,8 @@
 
 #include "vkr_win32_shim.h"
 
+#include <inttypes.h>
+#include <stdio.h>
 #include <windows.h>
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_win32.h>
@@ -14,6 +16,7 @@
 #include "util/os_file.h"
 
 #include "vkr_device.h"
+#include "vkr_device_memory.h"
 #include "vkr_physical_device.h"
 
 /* Entries are owned by the Vulkan device. Never move a live entry when a
@@ -463,6 +466,101 @@ vkr_win32_ImportSemaphoreFdKHR(
    return result;
 }
 
+/*
+ * Opt-in Venus diagnostics. These are successful device memory allocations
+ * and explicit frees before device teardown, not process residency. Imported
+ * aliases count towards the total, so report their contribution separately.
+ * Keep counters per device and serialize updates from different Venus rings.
+ */
+static const struct {
+   VkObjectType type;
+   const char *name;
+} deferred_types[] = {
+#define VKR_TYPE(t) { VK_OBJECT_TYPE_##t, #t }
+   VKR_TYPE(DESCRIPTOR_SET_LAYOUT), VKR_TYPE(PIPELINE_LAYOUT),
+   VKR_TYPE(PIPELINE), VKR_TYPE(RENDER_PASS), VKR_TYPE(SHADER_MODULE),
+   VKR_TYPE(FRAMEBUFFER), VKR_TYPE(SAMPLER), VKR_TYPE(IMAGE_VIEW),
+   VKR_TYPE(BUFFER_VIEW), VKR_TYPE(DESCRIPTOR_UPDATE_TEMPLATE),
+   VKR_TYPE(SAMPLER_YCBCR_CONVERSION), VKR_TYPE(PIPELINE_CACHE),
+   VKR_TYPE(EVENT), VKR_TYPE(QUERY_POOL), VKR_TYPE(ACCELERATION_STRUCTURE_KHR),
+#undef VKR_TYPE
+};
+
+struct vkr_win32_memory_stats {
+   SRWLOCK lock;
+   uint32_t ctx_id;
+   bool immediate;
+   uint64_t start_ms, last_ms, last_peak;
+   uint64_t allocations, frees, allocated, freed, peak;
+   uint64_t imported, free_imported, local_live;
+   uint32_t deferred, counts[ARRAY_SIZE(deferred_types)];
+};
+
+static void
+vkr_win32_report_memory(struct vkr_device *dev, const char *event)
+{
+   struct vkr_win32_memory_stats *s = dev->memory_stats;
+   const VkPhysicalDeviceProperties *props = &dev->physical_device->properties;
+   const uint64_t now = GetTickCount64();
+   if (!event && now - s->last_ms < 30000 && s->peak - s->last_peak < (32u << 20))
+      return;
+   s->last_ms = now;
+   s->last_peak = s->peak;
+
+   char types[1024];
+   size_t pos = 0;
+   for (unsigned i = 0; i < ARRAY_SIZE(deferred_types); i++) {
+      int n = snprintf(types + pos, sizeof(types) - pos, "%s\"%s\":%u",
+                       i ? "," : "", deferred_types[i].name, s->counts[i]);
+      if (n < 0 || (size_t)n >= sizeof(types) - pos)
+         return;
+      pos += n;
+   }
+   /* Entries are only flushed at teardown, so their counts are high-water
+    * marks as well. Use stderr regardless of the renderer log threshold. */
+   fprintf(stderr,
+           "vkr-memory {\"event\":\"%s\",\"tickMs\":%" PRIu64
+           ",\"ageMs\":%" PRIu64 ",\"ctx\":%u,\"id\":%" PRIu64
+           ",\"vendor\":\"0x%04x\",\"device\":\"0x%04x\",\"immediate\":%u"
+           ",\"allocs\":%" PRIu64 ",\"frees\":%" PRIu64
+           ",\"allocBytes\":%" PRIu64 ",\"freeBytes\":%" PRIu64
+           ",\"liveBytes\":%" PRIu64 ",\"peakBytes\":%" PRIu64
+           ",\"importBytes\":%" PRIu64 ",\"importLiveBytes\":%" PRIu64
+           ",\"deviceLocalLiveBytes\":%" PRIu64
+           ",\"deferredPeak\":%u,\"deferred\":{%s}}\n",
+           event ? event : "sample", now, now - s->start_ms, s->ctx_id, dev->base.id,
+           props->vendorID, props->deviceID, (unsigned)s->immediate,
+           s->allocations, s->frees, s->allocated, s->freed,
+           s->allocated - s->freed, s->peak, s->imported,
+           s->imported - s->free_imported, s->local_live, s->deferred, types);
+   fflush(stderr);
+}
+
+void
+vkr_win32_record_memory(struct vkr_device_memory *mem, bool allocate)
+{
+   struct vkr_win32_memory_stats *s = mem->device->memory_stats;
+   const uint64_t size = mem->allocation_size;
+   AcquireSRWLockExclusive(&s->lock);
+   if (allocate) {
+      s->allocations++;
+      s->allocated += size;
+      if (mem->imported)
+         s->imported += size;
+      if (s->allocated - s->freed > s->peak)
+         s->peak = s->allocated - s->freed;
+   } else {
+      s->frees++;
+      s->freed += size;
+      if (mem->imported)
+         s->free_imported += size;
+   }
+   if (mem->property_flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+      s->local_live += allocate ? size : -size;
+   vkr_win32_report_memory(mem->device, NULL);
+   ReleaseSRWLockExclusive(&s->lock);
+}
+
 /* ------------------------------------------------------------------ */
 /* Deferred object destruction                                         */
 /*                                                                     */
@@ -501,6 +599,19 @@ vkr_win32_defer_destroy(struct vkr_device *dev, VkObjectType type, uint64_t hand
    }
    dev->deferred_destroys[dev->deferred_destroy_count++] =
       (struct vkr_win32_deferred_handle){ .type = type, .handle = handle };
+   struct vkr_win32_memory_stats *s = dev->memory_stats;
+   if (unlikely(s)) {
+      AcquireSRWLockExclusive(&s->lock);
+      s->deferred++;
+      for (unsigned i = 0; i < ARRAY_SIZE(deferred_types); i++) {
+         if (deferred_types[i].type == type) {
+            s->counts[i]++;
+            break;
+         }
+      }
+      vkr_win32_report_memory(dev, NULL);
+      ReleaseSRWLockExclusive(&s->lock);
+   }
 }
 
 /*
@@ -552,7 +663,7 @@ VKR_WIN32_DEFERRED_DESTROY_SHIM(VkAccelerationStructureKHR, AccelerationStructur
 /* ------------------------------------------------------------------ */
 
 void
-vkr_win32_device_install_shim(struct vkr_device *dev)
+vkr_win32_device_install_shim(struct vkr_device *dev, uint32_t ctx_id)
 {
    struct vn_device_proc_table *vk = &dev->proc_table;
    struct vkr_win32_device_entry *entry = &dev->shim;
@@ -585,6 +696,27 @@ vkr_win32_device_install_shim(struct vkr_device *dev)
 
    /* --- Intel driver workaround shims --- */
    vk->CreateDescriptorSetLayout = vkr_win32_CreateDescriptorSetLayout;
+
+   const char *stats = getenv("WINQ_VKR_MEMORY_STATS");
+   const char *test = getenv("WINQ_VKR_NVIDIA_IMMEDIATE");
+   const bool immediate = dev->physical_device->properties.vendorID == 0x10de &&
+                          test && !strcmp(test, "1");
+   if (stats && !strcmp(stats, "1")) {
+      struct vkr_win32_memory_stats *s = calloc(1, sizeof(*s));
+      if (s) {
+         InitializeSRWLock(&s->lock);
+         s->ctx_id = ctx_id;
+         s->immediate = immediate;
+         s->start_ms = GetTickCount64();
+         dev->memory_stats = s;
+         vkr_win32_report_memory(dev, "create");
+      } else {
+         fprintf(stderr, "vkr-memory: diagnostics allocation failed\n");
+      }
+   }
+   /* The NVIDIA A/B switch only skips deferred destruction. */
+   if (immediate)
+      return;
 
    /* --- Deferred destruction shims ---
     *
@@ -630,6 +762,12 @@ vkr_win32_device_remove_shim(struct vkr_device *dev)
       }
    }
    ReleaseSRWLockExclusive(&device_lock);
+
+   if (dev->memory_stats) {
+      vkr_win32_report_memory(dev, "pre_destroy");
+      free(dev->memory_stats);
+      dev->memory_stats = NULL;
+   }
 }
 
 void

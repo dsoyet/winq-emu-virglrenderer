@@ -496,7 +496,7 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
                               args->pCreateInfo->enabledExtensionCount);
 
 #ifdef _WIN32
-   vkr_win32_device_install_shim(dev);
+   vkr_win32_device_install_shim(dev, ctx->ctx_id);
 #endif
 
    free(exts);

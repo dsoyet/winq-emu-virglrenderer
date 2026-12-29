@@ -62,6 +62,7 @@ struct vkr_device {
    struct vkr_win32_deferred_handle *deferred_destroys;
    uint32_t deferred_destroy_count;
    uint32_t deferred_destroy_capacity;
+   struct vkr_win32_memory_stats *memory_stats;
 #endif
 
    struct list_head queues;
