@@ -70,6 +70,10 @@ int create_eventfd(unsigned int initval);
 int write_eventfd(int fd, uint64_t val);
 void flush_eventfd(int fd);
 
+#ifdef _WIN32
+bool virgl_win32_scanout_enabled(void);
+#endif
+
 /*
  * Returns true once WINQ_DIAG=1 (or any non-empty, non-"0" value) has been
  * observed in the environment. Modules that have their own VIRGL_*_DIAG

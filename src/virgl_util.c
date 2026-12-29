@@ -34,6 +34,7 @@
 #endif
 #ifdef _WIN32
 #include <windows.h>
+#include <stdatomic.h>
 #include <io.h>
 #include <process.h>  /* _getpid */
 #define getpid _getpid
@@ -162,6 +163,21 @@ void flush_eventfd(int fd)
     } while ((len == -1 && errno == EINTR) || len == sizeof(value));
 #endif
 }
+
+#ifdef _WIN32
+static atomic_bool win32_scanout;
+
+void virgl_renderer_enable_win32_scanout(void)
+{
+   atomic_store_explicit(&win32_scanout, true, memory_order_relaxed);
+}
+
+bool virgl_win32_scanout_enabled(void)
+{
+   return atomic_load_explicit(&win32_scanout, memory_order_relaxed) ||
+          getenv("WINQ_BLOB_VK") || getenv("WINQ_BLOB_GL");
+}
+#endif
 
 /*
  * One-shot read of WINQ_DIAG. Treat any non-empty, non-"0" value as on.

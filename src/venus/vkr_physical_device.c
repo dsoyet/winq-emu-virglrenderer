@@ -1093,7 +1093,7 @@ vkr_dispatch_vkGetPhysicalDeviceImageFormatProperties2(
             (format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_R8G8B8A8_UNORM ||
              format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_R8G8B8A8_SRGB) &&
             (emp->compatibleHandleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT) &&
-            (getenv("WINQ_BLOB_VK") || getenv("WINQ_BLOB_GL"));
+            virgl_win32_scanout_enabled();
          if (!scanout)
             emp->externalMemoryFeatures &= ~VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT;
          emp->exportFromImportedHandleTypes = 0;

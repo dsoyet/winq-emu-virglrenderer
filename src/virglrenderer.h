@@ -39,6 +39,10 @@ struct iovec;
 #define VIRGL_EXPORT  __attribute__((visibility("default")))
 
 #ifdef _WIN32
+/* Opt into Win32 scanout for this process before virgl_renderer_init().
+ * Persists across renderer resets. Does not change the process environment. */
+VIRGL_EXPORT void virgl_renderer_enable_win32_scanout(void);
+
 /* On success the caller owns one NT HANDLE and must CloseHandle it. */
 VIRGL_EXPORT int virgl_renderer_export_win32_memory(uint32_t id, void **handle,
                                        uint8_t uuid[16], uint8_t driver[16],

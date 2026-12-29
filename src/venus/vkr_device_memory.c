@@ -366,7 +366,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
                 actual < physical_dev->memory_properties.memoryTypeCount &&
                 required == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT &&
                 (types[actual].propertyFlags & ~VK_MEMORY_PROPERTY_HOST_CACHED_BIT) == host &&
-                (getenv("WINQ_BLOB_VK") || getenv("WINQ_BLOB_GL")))
+                virgl_win32_scanout_enabled())
                required = 0;
             if (actual >= physical_dev->memory_properties.memoryTypeCount ||
                 (types[actual].propertyFlags & required) != required) {
