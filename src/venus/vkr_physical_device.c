@@ -248,6 +248,35 @@ vkr_physical_device_init_memory_properties(struct vkr_physical_device *physical_
            info.handleType);
    }
 
+#ifdef _WIN32
+   /* Venus exports every host-visible allocation, including allocations for
+    * ordinary images whose requirements do not include an external handle.
+    * NVIDIA's discrete BAR type is CPU visible locally but is excluded from
+    * OPAQUE_WIN32 buffer requirements. Expose it as device-local only. Keep
+    * indices stable and require a coherent system-memory alternative. */
+   if (physical_dev->host_external_memory_win32 &&
+       physical_dev->is_opaque_fd_export_supported &&
+       physical_dev->properties.vendorID == 0x10de &&
+       physical_dev->properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
+      VkPhysicalDeviceMemoryProperties *mem = &physical_dev->memory_properties;
+      const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+      const VkMemoryPropertyFlags local = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+      bool has_system = false;
+      for (uint32_t i = 0; i < mem->memoryTypeCount; i++) {
+         if (mem->memoryTypes[i].propertyFlags == host)
+            has_system = true;
+      }
+      for (uint32_t i = 0; has_system && i < mem->memoryTypeCount; i++) {
+         if (mem->memoryTypes[i].propertyFlags == (local | host)) {
+            mem->memoryTypes[i].propertyFlags = local;
+            vkr_log("%s: Win32 BAR type %u exposed as device-local only\n",
+                    physical_dev->properties.deviceName, i);
+         }
+      }
+   }
+#endif
+
    /* fallback to gbm allocation with dma-buf import */
    if (!physical_dev->is_dma_buf_fd_export_supported &&
        !physical_dev->is_opaque_fd_export_supported &&
@@ -876,6 +905,11 @@ vkr_dispatch_vkGetPhysicalDeviceMemoryProperties2(
       vn_replace_vkGetPhysicalDeviceMemoryProperties2_args_handle(args);
       vk->GetPhysicalDeviceMemoryProperties2(args->physicalDevice,
                                              args->pMemoryProperties);
+#ifdef _WIN32
+      /* Keep the driver's pNext results (e.g. budgets) and the same guest
+       * memory types as both cached queries. */
+      args->pMemoryProperties->memoryProperties = physical_dev->memory_properties;
+#endif
    }
 }
 
